@@ -37,7 +37,7 @@ const test = async (name, fn) => {
 const CONFIG0 = { ...W.CONFIG };
 function reset({ at = null, cwa = "fixture", om = "fixture" } = {}) {
   Object.assign(E.clock, { now: at });
-  Object.assign(E.net, { cwa, om, rainviewer: "fixture", cwaSite: "fixture", rainRadarGap: null, cwaKey: null, offline: false,
+  Object.assign(E.net, { cwa, om, rainviewer: "fixture", cwaSite: "fixture", rainRadarGap: null, radarsDown: [], cwaKey: null, offline: false,
     unknownTowns: [], warnings: [], raw: {}, delay: {}, times: [] });
   Object.assign(E.scriptArgs, { widgetParameter: null, queryParameters: {} });
   Object.assign(W.CONFIG, CONFIG0);
@@ -241,6 +241,32 @@ await test("next-hour nowcast: rain moving toward you arrives on time; rain movi
   const speck = cells([[48, 48, 45]]), shower = cells([[47, 48, 30], [48, 48, 30], [48, 47, 30], [49, 49, 30]]);
   assert.ok(W.nowcastFrom([speck, speck, speck], size, 0).steps.every((s) => s.mmh === 0));
   assert.ok(W.nowcastFrom([shower, shower, shower], size, 0).steps.every((s) => s.mmh > 2));
+  assert.equal(W.nowcastFrom([speck, speck, speck], size, 0).maybe, false, "a speck beside you isn't rain nearby either");
+});
+
+await test("next-hour nowcast: rain passing just beside your path, or weak echoes on it, may still come; rain further off won't", () => {
+  const size = 96, band = (cx, cy, r, dbz) => {
+    const g = new Uint8Array(size * size);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) g[y * size + x] = dbz;
+    return g;
+  };
+  const run = (cy, dbz = 30, rain = 15) => W.nowcastFrom([band(16, cy, 6, dbz), band(20, cy, 6, dbz), band(24, cy, 6, dbz)], size, 0, [10, 10], rain);
+  // a shower moving east straight at you: rain (not "maybe")
+  const straight = run(48);
+  assert.ok(straight.steps.some((s) => s.mmh > 0) && !straight.maybe);
+  // the same shower passing 7 cells (about 8 km) north: its edge runs within 2 cells of the path: it may come
+  const beside = run(41);
+  assert.ok(beside.steps.every((s) => s.mmh === 0) && beside.maybe === "near", JSON.stringify(beside.steps.map((s) => s.dbz)));
+  // passing 14 cells north (about 17 km): no rain, and none nearby
+  const far = run(34);
+  assert.ok(far.steps.every((s) => s.mmh === 0) && !far.maybe);
+  // echoes of 12 dBZ over you (blue on CWA's radars, too weak to be followed: they stay put): not rain, but it may
+  // come; 8 dBZ: no
+  const over = (dbz, rain = 15) => { const g = band(48, 48, 6, dbz); return W.nowcastFrom([g, g, g], size, 0, [10, 10], rain); };
+  assert.ok(over(12).steps.every((s) => s.mmh === 0) && over(12).maybe === "weak", "drizzle possible");
+  assert.equal(over(8).maybe, false);
+  // RainViewer (rain from 20 dBZ): 16 dBZ over you may come
+  assert.ok(over(16, 20).maybe === "weak" && over(16, 20).steps.every((s) => s.mmh === 0));
 });
 
 await test("radar colours: RainViewer's colours read back as dBZ; its see-through tan (clutter, drizzle) is dry", () => {
@@ -1122,6 +1148,12 @@ await test("hourly card vs radar: once the radar is read, the coming hour is the
   assert.deepEqual([o.text, o.hours], ["Light rain for the next hour. Wind gusts up to 13 m/s.", [true]]);
   o = W.radarOutlook(plan({ sep: "", later: "明天 00:00 左右有機會下雨（23%）。" }), "未來一小時不會下雨。", steps());
   assert.equal(o.text, "未來一小時不會下雨。明天 00:00 左右有機會下雨（23%）。");
+  // rain nearby that may come: the radar's sentence stays even with nothing later, and the hours keep the forecast's
+  // chance and icon (null), so neither card says "dry"
+  o = W.radarOutlook(plan({ later: "" }), "Rain nearby: it may reach you within the hour.", steps(), true);
+  assert.deepEqual([o.text, o.hours], ["Rain nearby: it may reach you within the hour.", [null, null]]);
+  assert.ok(src.includes("if (ro.hours[i] === null) return; // rain nearby may come: the forecast's chance stays"));
+  assert.ok(src.includes(": firstWet >= 0 ? say(words.start, s[firstWet].min) : found.nc.maybe ? words.maybe[found.nc.maybe] : words.none;"));
 });
 
 await test("hourly card vs radar: the page is given the forecast for after the coming hour, named so it can't overlap", async () => {
@@ -1157,10 +1189,10 @@ await test("next-hour radar: the 降雨雷達's green (15 dBZ, drizzle) is rain;
 // What the page's next-hour script is given: its words, the 降雨雷達 to try (nearest first) and RainViewer's frames.
 const nhConfig = (html) => {
   const line = html.split("\n").find((l) => l.includes("const words = ") && l.includes("cwaRadars = "));
-  return line ? new Function(line + " return { words, cwaRadars, rv };")() : null;
+  return line ? new Function(line + " return { words, cwaRadars, composite, rv };")() : null;
 };
 
-await test("next hour: from the nearest 降雨雷達 (RainViewer when none sees you); the page counts as CWA's site", async () => {
+await test("next hour: from the nearest 降雨雷達 within 100 km, else CWA's composite, else RainViewer; the page counts as CWA's site", async () => {
   reset({ at: E.tw("2026-10-02T13:20") });
   E.keychain.set("CWA_API_KEY", "KEY");
   E.setConfig({ runsInApp: true });
@@ -1170,7 +1202,8 @@ await test("next hour: from the nearest 降雨雷達 (RainViewer when none sees 
   assert.ok(E.env.html.includes('<meta name="referrer" content="no-referrer">'));
   assert.ok(E.env.html.includes("function rainRadarGrid(") && E.env.html.includes("function nowcastFrom("));
   let nh = nhConfig(E.env.html);
-  assert.deepEqual(nh.cwaRadars.map((s) => s.name), ["樹林", "南屯"], "within 145 km of Taipei 101, nearest first");
+  // 南屯 is 140 km from Taipei 101: its lowest beam passes over the winter drizzle there, so only 樹林
+  assert.deepEqual(nh.cwaRadars.map((s) => s.name), ["樹林"], "within 100 km of Taipei 101");
   const [shulin] = nh.cwaRadars, [x, y] = W.rainRadarPixel(W.RAIN_RADARS[0], E.HOME, 1000);
   assert.deepEqual(shulin.px, [x, y]);
   // the 1000 px image is the 3600 px one scaled down (checked on their pixels): the same spot, 16.7 km E and 3.7 km N
@@ -1183,21 +1216,36 @@ await test("next hour: from the nearest 降雨雷達 (RainViewer when none sees 
   assert.ok(gaps.every((m) => m >= 7 && m <= 13), JSON.stringify(gaps));
   assert.equal(shulin.note, "From CWA's 樹林 rain radar (13:19): the last 20 minutes, carried forward.");
   assert.equal(nh.rv.note, "From RainViewer's radar (13:20): the last 20 minutes, carried forward.");
+  // the composite of all CWA's radars, next: its last three images (every 10 minutes, the newest 13:10), and where
+  // Taipei 101 is on them (121.5654°E, 25.033°N on 1000 px over 118–124°E, 20.5–26.5°N)
+  assert.deepEqual(nh.composite.frames.map((f) => f.url.replace("https://www.cwa.gov.tw/Data/radar/", "")),
+    ["CV1_TW_1000_202610021250.png", "CV1_TW_1000_202610021300.png", "CV1_TW_1000_202610021310.png"]);
+  assert.ok(Math.abs(nh.composite.px[0] - 593.7) < 0.1 && Math.abs(nh.composite.px[1] - 244.0) < 0.1, JSON.stringify(nh.composite.px));
+  assert.equal(nh.composite.note, "From CWA's radar composite (13:10): the last 20 minutes, carried forward.");
+  assert.ok(src.includes("(await fromCWA())) || (await fromComposite().catch(() => null)) ||"), "the 降雨雷達, then the composite, then RainViewer");
   fs.writeFileSync(path.join(E.stateDir, "app-nexthour.html"), E.env.html);
-  // 金門: no 降雨雷達 within reach: RainViewer only, and its forecast doesn't download the list
+  // 樹林 sending no images (as on 2026-12-12 from 13:09): the composite, not 南屯 140 km away
+  reset({ at: E.tw("2026-10-02T13:20") });
+  E.keychain.set("CWA_API_KEY", "KEY");
+  E.setConfig({ runsInApp: true });
+  E.net.radarsDown = ["RCSL"];
+  await W.main();
+  nh = nhConfig(E.env.html);
+  assert.ok(nh.cwaRadars.length === 0 && nh.composite.frames.length === 3 && nh.rv);
+  // 金門: no 降雨雷達 within reach: the composite (or RainViewer), and its forecast doesn't download the 降雨雷達 list
   E.scriptArgs.queryParameters = { place: "金門縣金城鎮" };
   await W.main();
   nh = nhConfig(E.env.html);
-  assert.ok(nh.cwaRadars.length === 0 && nh.rv);
+  assert.ok(nh.cwaRadars.length === 0 && nh.composite && nh.rv);
   assert.equal(JSON.parse(fs.readFileSync(E.placeFile("金門縣金城鎮"), "utf8")).lastResult.rainFrames, null);
-  // CWA's website down: RainViewer, and the error says which list was missing
+  // CWA's website down: RainViewer, and the error says which list was missing (the composite, a fallback, says nothing)
   reset({ at: E.tw("2026-10-02T13:20") });
   E.keychain.set("CWA_API_KEY", "KEY");
   E.setConfig({ runsInApp: true });
   E.net.cwaSite = "down";
   await W.main();
   nh = nhConfig(E.env.html);
-  assert.ok(nh.cwaRadars.length === 0 && nh.rv);
+  assert.ok(nh.cwaRadars.length === 0 && nh.composite === null && nh.rv);
   assert.deepEqual(E.readState().lastResult.errors, ["CWA rain radar: The request timed out."]);
   // in 中文
   reset({ at: E.tw("2026-10-02T13:20") });
@@ -1207,6 +1255,8 @@ await test("next hour: from the nearest 降雨雷達 (RainViewer when none sees 
   E.setConfig({ runsInApp: true });
   await W.main();
   assert.equal(nhConfig(E.env.html).cwaRadars[0].note, "依氣象署樹林降雨雷達（13:19）過去 20 分鐘的回波推估。");
+  assert.equal(nhConfig(E.env.html).composite.note, "依氣象署雷達回波合成圖（13:10）過去 20 分鐘的回波推估。");
+  assert.deepEqual(nhConfig(E.env.html).words.maybe, { near: "附近有雨，一小時內可能會下到這裡。", weak: "未來一小時可能有毛毛雨。" });
 });
 
 await test("radar card: the map stays over Taiwan; CWA 降雨雷達 tab, nearest radar first, your position on its image", async () => {
@@ -1567,8 +1617,14 @@ if (process.env.OFFLINE) {
       await W.main();
       const r = E.readState().lastResult;
       assert.ok(r.frames && r.frames.frames.length >= 6, "RainViewer radar frames: " + JSON.stringify(r.frames).slice(0, 200));
-      assert.deepEqual(Object.keys(r.rainFrames).sort(), ["RCLY", "RCNT", "RCSL"]);
-      assert.equal(nhConfig(E.env.html).cwaRadars[0].name, "樹林");
+      // each 降雨雷達 sending images; one that has stopped (樹林 from 13:09 on 2026-12-12) leaves Taipei the composite
+      const sending = Object.keys(r.rainFrames).sort();
+      assert.ok(sending.length >= 2, "降雨雷達 sending images: " + sending.join(", "));
+      if (!sending.includes("RCSL")) console.log("   樹林 isn't sending images: the next hour comes from the composite");
+      const nh = nhConfig(E.env.html);
+      assert.deepEqual(nh.cwaRadars.map((s) => s.name), sending.includes("RCSL") ? ["樹林"] : []);
+      assert.equal(nh.composite.frames.length, 3, "the composite's last three images");
+      assert.ok(Object.keys(r).includes("compositeFrames") && r.compositeFrames.length >= 3);
       // the detail sheets: ten days of hours with every series filled from today on, and 5 days of air quality
       const D = detailOf(E.env.html), now = D.now;
       scriptsCompile(E.env.html);
@@ -1646,9 +1702,12 @@ if (process.env.OFFLINE) {
       return W.rainRadarGrid(radarCrop(png.rgba, 1000, W.rainRadarPixel(radar, town, 1000), 160, 4), W.CWA_RADAR_COLORS, 160, 4);
     };
     const hidden = (g) => { let n = 0; for (let y = 78; y <= 82; y++) for (let x = 78; x <= 82; x++) n += g.blind[y * 160 + x]; return n; };
+    const sending = W.RAIN_RADARS.filter((radar) => frames[radar.code]);
+    assert.ok(sending.length >= 2, `降雨雷達 sending images: ${sending.map((s) => s.name).join(", ")}`);
     for (const radar of W.RAIN_RADARS) {
       const list = frames[radar.code], picked = W.pickFrames(list), town = W.findPlace(towns[radar.code]);
-      assert.ok(list && Date.now() - list[0].time < 15 * 60e3, `${radar.name}'s newest image: ${list && new Date(list[0].time).toISOString()}`);
+      if (!list) { console.log(`   ${radar.name}: no images in the last 40 minutes (the card uses the composite)`); continue; }
+      assert.ok(Date.now() - list[0].time < 15 * 60e3, `${radar.name}'s newest image: ${new Date(list[0].time).toISOString()}`);
       assert.ok(picked.length >= 2, `${radar.name}: ${picked.length} frame(s)`); // a radar sometimes skips a few images
       const grids = [];
       for (const f of picked) grids.push(await grid(radar, f, town));
@@ -1664,6 +1723,32 @@ if (process.env.OFFLINE) {
     // 林園 can't see 臺東市 (behind the Central Range): the card moves on to the next radar, or RainViewer
     const taitung = W.findPlace("臺東縣臺東市");
     assert.ok(hidden(await grid(W.RAIN_RADARS[2], frames.RCLY[0], taitung)) > 7, "林園 sees 臺東市");
+  });
+  await test("live CWA website: the radar composite's last 20 minutes read as the next-hour card reads them", async () => {
+    reset();
+    E.net.cwaSite = "live";
+    const list = await W.fetchCompositeFrames(), picked = W.pickFrames(list);
+    assert.ok(Date.now() - list[0].time < 30 * 60e3, `newest composite: ${new Date(list[0].time).toISOString()}`);
+    assert.equal(picked.length, 3);
+    const gaps = picked.slice(1).map((f, i) => (f.time - picked[i].time) / 60e3);
+    assert.deepEqual(gaps, [10, 10]);
+    for (const name of ["臺北市信義區", "宜蘭縣宜蘭市", "花蓮縣花蓮市", "臺東縣臺東市", "金門縣金城鎮", "連江縣南竿鄉"]) {
+      const town = W.findPlace(name), grids = [];
+      for (const f of picked) {
+        const png = decodePNG(Buffer.from(await (await fetch(W.CWA_SITE + "Data/radar/" + f.path)).arrayBuffer()));
+        assert.deepEqual([png.width, png.height], [1000, 1000]);
+        grids.push(W.rainRadarGrid(radarCrop(png.rgba, 1000, W.compositePixel(town), 160, 2), W.CWA_RADAR_COLORS, 160, 2));
+      }
+      const seen = grids.reduce((n, g) => n + g.seen, 0), odd = grids.reduce((n, g) => n + g.odd, 0);
+      assert.ok(odd <= 200 || odd <= seen, `${name}: ${odd} strongly coloured pixels not in its colours, ${seen} in them`);
+      // no radar's shaded sectors: only 金門's window holds a grey patch (the legend), far from it
+      const centre = grids.map((g) => [78, 79, 80, 81, 82].flatMap((y) => [78, 79, 80, 81, 82].map((x) => g.blind[y * 160 + x])));
+      assert.ok(centre.flat().every((b) => !b), `${name}: shaded on the composite`);
+      const nc = W.nowcastFrom(grids.map((g) => g.dbz), 160, (Date.now() - picked[2].time) / 60e3, gaps, 15);
+      console.log(`   composite → ${name}: ${seen} echo pixels (${odd} odd), motion ${nc.moving ? `${(nc.motion.dx * 1.22 * 60).toFixed(0)}, ` +
+        `${(-nc.motion.dy * 1.33 * 60).toFixed(0)} km/h E, N` : "none found"}, next hour ${nc.steps.map((s) => s.dbz).join(" ")} dBZ` +
+        `${nc.maybe ? " (rain nearby, may come)" : ""}`);
+    }
   });
 }
 

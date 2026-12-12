@@ -21,6 +21,7 @@ const html = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TaiwanWeather Script</title>
+<meta name="claude:search" content="The TaiwanWeather script for the Scriptable app on iPhone, behind a Copy script button, with the install steps in English and Traditional Chinese. It is a Taiwan weather widget and full view built on Taiwan's Central Weather Administration forecasts and radar. A copy page, install page or script installer.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@700&display=swap">

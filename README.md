@@ -52,8 +52,8 @@ theirs), nothing is downloaded for it, and no notifications are sent. Far from T
 Kinmen and Matsu the geocoder's country decides, since 廈門 is nearer Kinmen's township centres than Taiwan's
 mountains are to theirs. Learning data stays on the phone (not iCloud).
 **Data use:** about 5 KB per widget refresh, plus CWA's full station list (~75 KB) once a week. Opening the full view
-adds about 1 MB: the map, the radar images, and three 降雨雷達 images (about 250 KB each) for the next hour. Playing
-the 降雨雷達 tab adds about 4 MB.
+adds about 1 MB: the map, the radar images, and three 降雨雷達 images (about 250 KB each) for the next hour, or
+three of CWA's composite (about 200 KB each) where it uses that. Playing the 降雨雷達 tab adds about 4 MB.
 
 ### Faster learning (optional)
 Widgets ask iOS for a new forecast every 10 minutes, but iOS decides: usually every 15–60 min, depending on its daily budget. The open full view refreshes itself every 5–10 min. The model learns from every run, so more runs means faster calibration. In **Shortcuts → Automation**, add a few "Time of Day" automations (e.g. every 2–3 h) that *Run Script → TaiwanWeather*, set to run immediately.
@@ -105,21 +105,34 @@ Scriptable always shows its own bar (with Close) above a page it presents; its A
   said once, in the app's own words.
 - **Next hour**: when rain starts or stops within the hour (e.g. "Light rain starting in about 20 min"), with a chart.
   Worked out in the page from radar images: how the rain moved over the last 20 minutes, carried forward. The
-  source is CWA's 降雨雷達 nearest to you (within 145 km) that sees where you are: three of its images about
+  source is CWA's 降雨雷達 nearest to you within 100 km that sees where you are: three of its images about
   10 minutes apart (the 1000 px versions on CWA's website, which lists the last few hours; it has a new one every
-  2 minutes), read back as dBZ with the colour bar on the images (0–65 dBZ, 1.2 km cells). A radar's shaded sectors
-  (behind mountains, beyond 150 km) count as unseen, so 337 of the 368 townships use their nearest radar, 16 the
-  next one, and the rest (south Taitung, Green Island, Kinmen, Matsu) RainViewer's last three frames, as do all
-  places when CWA's site can't be read. The card says which radar it used, and how much rain it brings ("About
-  0.8 mm in the next hour"). Rain is what the 降雨雷達 colours green or warmer (15 dBZ and up, from drizzle at
-  0.3 mm/h); its blues (under 15 dBZ) and single stray cells count as dry; RainViewer's frames count from 20 dBZ.
-  If either radar's colours ever change, the card says the radar is unavailable rather than guess. The website
+  2 minutes), read back as dBZ with the colour bar on the images (0–65 dBZ, 1.2 km cells). Further away, a radar's
+  lowest beam passes over the shallow drizzle of the winter monsoon, and its shaded sectors (behind mountains)
+  count as unseen. There, and whenever the nearest 降雨雷達 stops sending (樹林 did from 13:09 on 2026-12-12, which
+  had left Taipei on 南屯, 140 km away and blind to its rain), the card uses CWA's composite of all seven of its
+  radars: the same colours, 1.2–1.3 km cells, an image every 10 minutes. So 317 of the 368 townships use their
+  nearest 降雨雷達, 10 the next one, and 41 the composite (most of Hualien and Taitung, Penghu, Kinmen, Matsu);
+  RainViewer's last three frames only when CWA's website can't be read. The card says which radar it used, and how
+  much rain it brings ("About 0.8 mm in the next hour"). Rain is what CWA's radars colour green or warmer (15 dBZ
+  and up, from drizzle at 0.3 mm/h); single stray cells count as dry; RainViewer's frames count from 20 dBZ.
+  The card gives one of three answers:
+  - **Rain** on the way, now or later ("Light rain starting in about 20 min").
+  - **Maybe**: no rain on the path, but rain passing within about 2.5 km of it ("Rain nearby: it may reach you
+    within the hour"), or weak echoes on it, 10–14 dBZ ("Drizzle possible within the hour").
+  - **No rain** ("No rain in the next hour").
+  These were backtested on 24 hours of the composite (2026-12-11/12, 16,851 forecasts for 123 townships,
+  `tools/nowcast-backtest.mjs --app`). Rain came within the hour after 63% of the rain answers, 19% of the maybes and
+  1.5% of the no-rain answers (without the maybe, "no rain" was wrong 3.0% of the time). Following 30, 40 or 60
+  minutes of motion instead of 20 caught no more rain. Rain that forms where there was none, or drizzle too weak or
+  too low for the radar, can't be foreseen this way.
+  If a radar's colours ever change, the card says the radar is unavailable rather than guess. The website
   doesn't let other pages read its images' pixels, so the full view is loaded with CWA's website as its base URL
   (it sends no referrer to anyone).
   Once the radar is read, the hourly card agrees with it: its first sentence is the radar's for the coming hour,
   then the forecast after it (e.g. "No rain in the next hour. Chance of rain tomorrow around 00:00 (23%)."); this
   hour, and the next when half of it or more falls in the coming hour, lose their rain chance and rain icon when
-  the radar sees no rain there, or get a rain icon when it does. An hour that starts before the coming hour is over
+  the radar sees no rain there, or get a rain icon when it does. After a "maybe" they keep the forecast's. An hour that starts before the coming hour is over
   is named by when that is ("around 14:20"). Widgets can't read the radar, so their rain line stays the forecast's.
 - **Rain radar**, two tabs: *Moving radar* plays the last two hours in 10-minute frames (RainViewer, which covers
   Taiwan; without it, CWA's latest radar image) on a map that stays over Taiwan, Kinmen, Matsu and Lanyu. Its tiles
@@ -145,11 +158,14 @@ CWA's requests therefore don't wait for them, and they are given up after 10 s (
   - Put `CWA_KEY=CWA-...` in `.env` (git-ignored) to also test against live CWA, including a check of every response field the script reads.
   - Writes `test/.state/widgets.html` (every widget at iPhone SE, 15/16 and Pro Max sizes, with clipped or cut-off text flagged; `test/preview.mjs`),
     and the full view as `test/.state/app.html` (fixtures) and `app-live.html` (live data).
-  - Live tests decode RainViewer's real tiles over Taiwan and each 降雨雷達's last 20 minutes (`test/png.mjs`), run
-    the next-hour forecast on them, and fail if they use colours the card doesn't know.
+  - Live tests decode RainViewer's real tiles over Taiwan, each 降雨雷達's last 20 minutes and CWA's composite
+    (`test/png.mjs`), run the next-hour forecast on them, and fail if they use colours the card doesn't know.
 - `tools/install-page.mjs`: builds the copy page (the whole script behind a "Copy script" button, with the iPhone
   steps and a QR code), published as a private claude.ai artifact so the script can be installed without iCloud Drive.
   Rebuild and republish it whenever `TaiwanWeather.js` changes: `node tools/install-page.mjs <out.html> <page URL>`.
+- `tools/nowcast-backtest.mjs`: how well the next-hour card would have done, from CWA's composite images (24 hours of
+  them on its website): its answers per township every 10 minutes against what the radar saw in the hour after,
+  with other choices of motion and tolerance. `--app` runs TaiwanWeather.js's own nowcastFrom().
 - `SURVEY.md`: background research.
 - `android/`, `test/android-shim.mjs`, `.github/workflows/android.yml`: the Android app (below).
 

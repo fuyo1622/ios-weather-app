@@ -207,6 +207,7 @@ export function rainRadarListFixture(ms) {
     const times = [];
     for (let i = 0; i < 60; i++) {
       const t = ms - 60e3 - a * 25e3 - i * 120e3 - (i % 3) * 7e3, ago = (ms - t) / 60e3; // irregular seconds, like the real list
+      if (net.radarsDown.includes(code) && ago < 180) continue; // stopped 3 hours ago
       if (!net.rainRadarGap || ago < net.rainRadarGap[0] || ago > net.rainRadarGap[1]) times.push(t);
     }
     const size = (n, s) => `\t'size${s}':{\n` + times.map((t, i) => `\t${i}:{"img":'CV1_${code}_${n}/CV1_${code}_${n}_${stamp(t)}_` +
@@ -214,6 +215,18 @@ export function rainRadarListFixture(ms) {
     return `'Area${a}':{\n${size(3600, 0)}\n${size(1000, 1)}\n},`;
   });
   return "var RadarRainImg = {\n" + areas.join("\n") + "\n};\n";
+}
+
+// The list of composite radar images CWA's website animates (Observe_radar.js): every 10 minutes for 24 hours,
+// newest first, the latest about 10 minutes old, in four versions (Taiwan or East Asia, 3600 or 1000 px), as on
+// 2026-12-12.
+export function compositeListFixture(ms) {
+  const newest = Math.floor((ms - 9 * 60e3) / 600e3) * 600e3, stamp = (t) => new RealDate(t + 8 * HOUR).toISOString().replace(/\D/g, "").slice(0, 12);
+  const text = (t) => stamp(t).replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)$/, "$1/$2/$3 $4:$5");
+  const size = (name, s) => `\t\t\t'size${s}':{\n` + Array.from({ length: 145 }, (_, i) => newest - i * 600e3)
+    .map((t, i) => `\t\t\t\t${i}:{"img":'${name}_${stamp(t)}.png', 'text':'${text(t)}'},`).join("\n") + "\n\t\t\t},";
+  return "var RadarImg = {\n\t'Tab0':{\n\t\t'Area0':{\n" + size("CV1_3600", 0) + "\n" + size("CV1_1000", 1) + "\n\t\t},\n\t\t'Area1':{\n" +
+    size("CV1_TW_3600", 0) + "\n" + size("CV1_TW_1000", 1) + "\n\t\t},\n\t},\n};\n";
 }
 
 // [bias, noise] of each model's temperature vs truth; only some models give rain chance.
@@ -249,12 +262,13 @@ export function openMeteoFixture(url, ms) {
 // net.cwa: "fixture" | "live" | "unauthorized" | "down";  net.om: "fixture" | "live" | "down"
 // net.cwaKey: when set, the CWA fixture only accepts that key. net.raw: last response per URL.
 // net.rainviewer: "fixture" | "live" | "down".
-// net.cwaSite: "fixture" | "live" | "down" (CWA's website: the list of 降雨雷達 images).
+// net.cwaSite: "fixture" | "live" | "down" (CWA's website: the lists of 降雨雷達 and composite images).
+// net.radarsDown: 降雨雷達 codes with no images in the last hours (as 樹林, "RCSL", on 2026-12-12).
 // net.delay: { "host part": ms } makes matching requests answer that much later, or time out after the request's
 // timeoutInterval (seconds) if that is shorter, as a stalled connection does. net.times: when each request began
 // and ended (real ms).
 export const net = { cwa: "fixture", om: "fixture", rainviewer: "fixture", cwaSite: "fixture", rainRadarGap: null,
-  cwaKey: null, unknownTowns: [], warnings: [], log: [], raw: {}, delay: {}, times: [] };
+  radarsDown: [], cwaKey: null, unknownTowns: [], warnings: [], log: [], raw: {}, delay: {}, times: [] };
 async function lag(req) {
   const entry = { url: req.url, start: RealDate.now(), end: null };
   net.times.push(entry);
@@ -280,7 +294,7 @@ class Request {
     if (net.offline) throw new Error(OFFLINE_MESSAGE);
     if (this.url.includes("www.cwa.gov.tw/")) {
       if (net.cwaSite === "down") throw new Error("The request timed out.");
-      if (net.cwaSite === "fixture") return rainRadarListFixture(clock.ms());
+      if (net.cwaSite === "fixture") return this.url.endsWith("/Observe_radar.js") ? compositeListFixture(clock.ms()) : rainRadarListFixture(clock.ms());
     }
     return (await fetch(this.url)).text();
   }
@@ -443,7 +457,7 @@ export async function loadScript() {
     " nearestStation, nearestTown, TOWN_POINTS, placeFor, savedPlace, COUNTY_DATASET, run, buildWidget, detailHTML, main, CONFIG, DRY_6H," +
     " sunTimes, moonPhase, feelsLike, dewPoint, beaufort, compass, wmoText, dailyForecast, outlook, findPlace, setLang, WORDS," +
     " nowcastFrom, rainRadarPixel, RAIN_RADARS, radarDBZ, RAINVIEWER_COLORS, sharedDownloads, savedForecast," +
-    " placeholderHTML, fetchRainRadarFrames, pickFrames, replayFrames, rainRadarGrid, CWA_RADAR_COLORS, CWA_SITE, notifyChanges, radarOutlook, rainSummary, rainSentence, detailHours, detailPage, moonTimes, moonAltitude," +
+    " placeholderHTML, fetchRainRadarFrames, fetchCompositeFrames, compositePixel, RAIN_RADAR_REACH_KM, pickFrames, replayFrames, rainRadarGrid, CWA_RADAR_COLORS, CWA_SITE, notifyChanges, radarOutlook, rainSummary, rainSentence, detailHours, detailPage, moonTimes, moonAltitude," +
     " sunElevation, windDegrees, fetchWarningTexts, fetchAir, fetchExtras };";
   const factory = new AsyncFunction(...Object.keys(globals), src + exportsLine);
   return factory(...Object.values(globals));

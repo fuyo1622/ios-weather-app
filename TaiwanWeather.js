@@ -686,6 +686,21 @@ async function fetchRainRadarFrames() {
   return frames;
 }
 
+// CWA's radar composite of the last 40 minutes (every 10), newest first: [{ time, path }], from the list its website
+// animates (Observe_radar.js, the last 24 hours). The next-hour card falls back on it where no 降雨雷達 is near
+// enough, sees you, or still sends (1000 px images, about 200 KB).
+async function fetchCompositeFrames() {
+  const req = new Request(CWA_SITE + "Data/js/obs_img/Observe_radar.js");
+  req.timeoutInterval = 10;
+  const text = await req.loadString().catch((e) => { throw new Error("CWA radar composite: " + e.message); }), frames = [];
+  for (const [path, t] of text.matchAll(/CV1_TW_1000_(\d{12})\.png/g)) {
+    const time = Date.UTC(+t.slice(0, 4), +t.slice(4, 6) - 1, +t.slice(6, 8), +t.slice(8, 10) - 8, +t.slice(10, 12)); // Taiwan time
+    if (Date.now() - time < 40 * 60e3 && !frames.some((f) => f.time === time)) frames.push({ time, path });
+  }
+  if (!frames.length) throw new Error("CWA radar composite: no recent images");
+  return frames.sort((a, b) => b.time - a.time);
+}
+
 // The 降雨雷達 tab's Play: every image of the last 30 minutes (about one every 2 minutes, so the rain moves smoothly),
 // oldest first.
 function replayFrames(list, minutes = 30) {
@@ -795,9 +810,13 @@ function rainRadarGrid(px, colors, size, block) {
 
 // Rain for the next hour at the centre of two or three radar grids (size × size dBZ values, oldest first, gaps[i]
 // minutes between frame i and i + 1; the newest is ageMin minutes old): find how the rain moved between frames,
-// then follow it forward (Lagrangian persistence). Returns rain rates (mm/h) for 0, 5, … 60 minutes from now, and
-// the motion found (cells per minute). Cells are 1.1–1.2 km. Echoes from RAIN dBZ on count as rain: for the
-// 降雨雷達 15 (0.3 mm/h, drizzle), where its colours turn green; for RainViewer 20 (0.6 mm/h), as before.
+// then follow it forward (Lagrangian persistence). Returns rain rates (mm/h) for 0, 5, … 60 minutes from now, the
+// motion found (cells per minute), and maybe: no rain on the path, but rain within 2 cells of it ("near"), or echoes
+// up to 5 dBZ under rain on it ("weak"), so rain may still come. Cells are 1.1–1.3 km. Echoes from RAIN dBZ on count
+// as rain: for CWA's radars 15 (0.3 mm/h, drizzle), where their colours turn green; for RainViewer 20 (0.6 mm/h).
+// Backtested on 24 hours of CWA's composite (2026-12-11/12, 16,851 forecasts for 123 townships; tools/
+// nowcast-backtest.mjs --app): rain came within the hour after 63 % of the "rain" answers, 19 % of the "maybe"s and
+// 1.5 % of the "no rain"s (3.0 % with no "maybe"). Following 30, 40 or 60 minutes of motion caught no more rain.
 // Runs in the full view's page (passed in with toString()), so it must not use anything outside itself.
 function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20) {
   const at = (g, x, y) => (x < 0 || y < 0 || x >= size || y >= size ? 0 : g[Math.round(y) * size + Math.round(x)]);
@@ -832,18 +851,30 @@ function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20) {
     const dbz = near.sort((a, b) => b - a)[1]; // the second highest of the 3 × 3: one stray pixel isn't rain
     steps.push({ min, dbz, mmh: dbz >= RAIN ? Math.pow(Math.pow(10, dbz / 10) / 200, 1 / 1.6) : 0 }); // Marshall–Palmer
   }
-  return { steps, motion: v, moving: moves.length > 0 };
+  let near = false, weak = false;
+  if (!steps.some((x) => x.mmh > 0)) {
+    for (const x of steps) {
+      const back = x.min + ageMin, px = c - v.dx * back, py = c - v.dy * back;
+      if (x.dbz >= RAIN - 5) weak = true; // weak echoes on the path (drizzle, as in the northeast monsoon)
+      let cells = 0; // rain beside it: two cells of it or more (one is a speck)
+      for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) if (at(last, px + ox, py + oy) >= RAIN) cells++;
+      if (cells >= 2) near = true;
+    }
+  }
+  return { steps, motion: v, moving: moves.length > 0, maybe: near ? "near" : weak ? "weak" : false };
 }
 
 // What the hourly card says once the radar has been read, so it never contradicts the next-hour card: the radar's
 // sentence for the coming hour, then the forecast for the hours after it (plan.later, from detailHTML); and for
 // each hour the radar decides (this one, and the next when half of it or more falls in the coming hour), whether
-// the radar sees rain in it. steps: nowcastFrom()'s.
+// the radar sees rain in it. steps, maybe: nowcastFrom()'s; when rain nearby may come, the hours keep the forecast's
+// chance (null).
 // Runs in the full view's page (passed in with toString()), so it must not use anything outside itself.
-function radarOutlook(plan, sentence, steps) {
-  const wet = steps.some((x) => x.mmh > 0);
-  const text = wet || plan.later ? [sentence, plan.later].filter(Boolean).join(plan.sep) : plan.none24;
+function radarOutlook(plan, sentence, steps, maybe = false) {
+  const wet = steps.some((x) => x.mmh > 0), unsure = maybe && !wet;
+  const text = wet || unsure || plan.later ? [sentence, plan.later].filter(Boolean).join(plan.sep) : plan.none24;
   const hours = Array.from({ length: plan.decided }, (_, i) => {
+    if (unsure) return null;
     const from = i ? 60 - plan.minute : 0, to = i ? 60 : 60 - plan.minute; // minutes from now
     return steps.some((x) => x.mmh > 0 && x.min >= from && x.min <= to);
   });
@@ -1158,7 +1189,8 @@ async function run(apiKey, opts = {}) {
     apiKey ? shared("rain radars " + apiKey, 2, () => fetchRainRadarTimes(apiKey)) : Promise.resolve({}),
     RAIN_RADARS.some((s) => distanceKm(loc, s) <= 145) ? shared("rain radar frames", 2, fetchRainRadarFrames)
       : Promise.resolve(null),
-    apiKey ? shared("warning texts " + apiKey, 5, () => fetchWarningTexts(apiKey)).catch(() => null) : null]) : null;
+    apiKey ? shared("warning texts " + apiKey, 5, () => fetchWarningTexts(apiKey)).catch(() => null) : null,
+    shared("radar composite", 2, fetchCompositeFrames).catch(() => null)]) : null; // (a fallback: RainViewer after it)
   // Open-Meteo's servers are in Germany and can stall from Taiwan, so CWA's requests don't wait for them.
   const modelsReq = Promise.allSettled([fetchModels(loc)]);
   const [stationsRes, townRes] = await Promise.allSettled([
@@ -1230,10 +1262,11 @@ async function run(apiKey, opts = {}) {
     errors,
   };
   if (forApp) {
-    const [extras, air, radar, frames, rainRadarTimes, rainFrames, warningTexts] = (await forApp).map((res) => settled(res));
+    const [extras, air, radar, frames, rainRadarTimes, rainFrames, warningTexts, compositeFrames] =
+      (await forApp).map((res) => settled(res));
     const today = nowKey.slice(0, 10), tomorrow = addHours(today + "T00", 24).slice(0, 10);
     Object.assign(result, {
-      loc, air, radar, frames, rainRadarTimes, rainFrames,
+      loc, air, radar, frames, rainRadarTimes, rainFrames, compositeFrames,
       days: dailyForecast(result, week, extras),
       details: currentDetails(station && station.t != null ? station.t : rows[0].t, station, extras, nowKey),
       rainToday: station && station.acc != null && station.acc >= 0 ? station.acc : null,
@@ -1340,6 +1373,8 @@ const WORDS = {
     nhKinds: ["Light", "Moderate", "Heavy"], nhUnavailable: "The radar isn't available right now.",
     nhFromCWA: (name, t) => `From CWA's ${name} rain radar (${t}): the last 20 minutes, carried forward.`,
     nhFromRV: (t) => `From RainViewer's radar (${t}): the last 20 minutes, carried forward.`, min30: "30 min", min60: "60 min",
+    nhFromComposite: (t) => `From CWA's radar composite (${t}): the last 20 minutes, carried forward.`,
+    nhMaybe: { near: "Rain nearby: it may reach you within the hour.", weak: "Drizzle possible within the hour." },
     nhAmount: (mm) => `About ${mm} mm in the next hour.`,
     air: "Air quality", aqiLevels: ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous"],
     aqiNote: (pm) => `${pm != null ? `PM2.5 ${pm} µg/m³ · ` : ""}US AQI, model estimate`,
@@ -1466,6 +1501,8 @@ so sources that keep missing here lose weight. Temperature error (°C) per sourc
     nhKinds: ["小雨", "中雨", "大雨"], nhUnavailable: "目前無法取得雷達資料。",
     nhFromCWA: (name, t) => `依氣象署${name}降雨雷達（${t}）過去 20 分鐘的回波推估。`,
     nhFromRV: (t) => `依 RainViewer 雷達（${t}）過去 20 分鐘的回波推估。`, min30: "30 分", min60: "60 分",
+    nhFromComposite: (t) => `依氣象署雷達回波合成圖（${t}）過去 20 分鐘的回波推估。`,
+    nhMaybe: { near: "附近有雨，一小時內可能會下到這裡。", weak: "未來一小時可能有毛毛雨。" },
     nhAmount: (mm) => `未來一小時約 ${mm} 毫米。`,
     air: "空氣品質", aqiLevels: ["良好", "普通", "對敏感族群不健康", "對所有族群不健康", "非常不健康", "危害"],
     aqiNote: (pm) => `${pm != null ? `PM2.5 ${pm} µg/m³ · ` : ""}美國 AQI 標準，模式估計`,
@@ -1760,6 +1797,15 @@ const RAIN_RADARS = [
   { name: "南屯", id: "O-A0084-002", code: "RCNT", latitude: 24.14, longitude: 120.58 },
   { name: "林園", id: "O-A0084-003", code: "RCLY", latitude: 22.53, longitude: 120.38 },
 ];
+// How far the next-hour card uses a 降雨雷達. Its lowest beam is about 1.5 km up at 100 km, above the shallow winter
+// drizzle of the northeast monsoon. Beyond that (as for Taipei on 南屯 when 樹林 stopped on 2026-12-12), the
+// composite of all CWA's radars below.
+const RAIN_RADAR_REACH_KM = 100;
+// Where loc falls on CWA's radar composite (CV1_TW_1000 on its website: all seven radars, every 10 minutes): 1000 px
+// over 118–124°E and 20.5–26.5°N, 166.7 px a degree (the radar sites drawn on it fall there, checked 2026-12-12).
+function compositePixel(loc) {
+  return [(loc.longitude - 118) / 6 * 1000 - 0.5, (26.5 - loc.latitude) / 6 * 1000 - 0.5];
+}
 // Where loc falls on a 降雨雷達 image (3600 or 1000 px), in pixels from its top-left corner.
 function rainRadarPixel(radar, loc, size = 3600) {
   const k = (1779 / 150) * (size / 3600), rad = Math.PI / 180, c = size / 2 - 0.5;
@@ -2069,19 +2115,23 @@ function detailHTML(r, ui = {}) {
     `<span id="radar-time">${esc(w.radarNote(frames.length ? "RainViewer" : w.radar, frames.length ? frames[frames.length - 1].time : cwaRadar.time))}</span></p>`,
     "radar") : "";
   // The next hour, worked out in the page from radar images, their colours read back as dBZ: the last 20 minutes
-  // of the nearest CWA 降雨雷達 that sees where you are (every 2 minutes, from 145 km), else RainViewer's.
+  // of the nearest CWA 降雨雷達 that sees where you are (every 2 minutes, within 100 km), else CWA's composite of all
+  // its radars (every 10 minutes), else RainViewer's.
   const twHM = (ms) => hm((ms / 60000 + 8 * 60) % 1440);
-  const nhRadars = r.loc ? RAIN_RADARS.map((s) => ({ s, km: distanceKm(r.loc, s) })).filter((x) => x.km <= 145)
+  const nhRadars = r.loc ? RAIN_RADARS.map((s) => ({ s, km: distanceKm(r.loc, s) })).filter((x) => x.km <= RAIN_RADAR_REACH_KM)
     .sort((a, b) => a.km - b.km).map(({ s }) => ({ s, frames: pickFrames((r.rainFrames || {})[s.code]) }))
     .filter((x) => x.frames.length >= 2).map(({ s, frames: list }) => ({ name: s.name, px: rainRadarPixel(s, r.loc, 1000),
       frames: list.map((f) => ({ url: CWA_SITE + "Data/radar_rain/" + f.path, time: f.time })),
       note: w.nhFromCWA(s.name, twHM(list[list.length - 1].time)) })) : [];
+  const cf = r.loc ? pickFrames(r.compositeFrames) : [];
+  const nhComposite = cf.length >= 2 ? { px: compositePixel(r.loc), frames: cf.map((f) => ({ url: CWA_SITE + "Data/radar/" + f.path,
+    time: f.time })), note: w.nhFromComposite(twHM(cf[cf.length - 1].time)) } : null;
   const nhRV = frames.length >= 3 ? { host: r.frames.host, frames: r.frames.frames.slice(-3), note: w.nhFromRV(frames[frames.length - 1].time) } : null;
-  const nextHour = r.loc && (nhRadars.length || nhRV) ? card(`☔ ${w.nextHour}`, `<p class="summary" id="nh-text">${w.loading}</p>` +
+  const nextHour = r.loc && (nhRadars.length || nhComposite || nhRV) ? card(`☔ ${w.nextHour}`, `<p class="summary" id="nh-text">${w.loading}</p>` +
     `<div class="nh-chart" id="nh-chart"></div><p class="nh-axis"><span>${w.now}</span><span>${w.min30}</span><span>${w.min60}</span></p>` +
     `<p class="nh-note" id="nh-source"></p>`, "", dp ? "nexthour" : "") : "";
-  const nhWords = { none: w.nhNone, start: w.nhStart, stop: w.nhStop, all: w.nhAll, kinds: w.nhKinds, unavailable: w.nhUnavailable,
-    amount: w.nhAmount("{mm}") };
+  const nhWords = { none: w.nhNone, maybe: w.nhMaybe, start: w.nhStart, stop: w.nhStop, all: w.nhAll, kinds: w.nhKinds,
+    unavailable: w.nhUnavailable, amount: w.nhAmount("{mm}") };
   // Once the radar is read, the hourly card follows it for the coming hour (radarOutlook): the hours it decides are
   // this one, and the next when half of it or more falls in the coming hour; after them, the forecast. An hour
   // starting before the coming hour is over is named by when that is ("23:30"), not by its start.
@@ -2540,7 +2590,7 @@ ${rainRadarGrid.toString()}
 ${nowcastFrom.toString()}
 ${radarOutlook.toString()}
 addEventListener("load", async () => {
-  const words = ${JSON.stringify(nhWords)}, cwaRadars = ${JSON.stringify(nhRadars)}, rv = ${JSON.stringify(nhRV)};
+  const words = ${JSON.stringify(nhWords)}, cwaRadars = ${JSON.stringify(nhRadars)}, composite = ${JSON.stringify(nhComposite)}, rv = ${JSON.stringify(nhRV)};
   const plan = ${JSON.stringify(nhPlan)};
   const here = [${r.loc.latitude}, ${r.loc.longitude}], box = document.getElementById("nh-text");
   const picture = (url, cors) => new Promise((ok, fail) => {
@@ -2553,13 +2603,13 @@ addEventListener("load", async () => {
   // CWA's 降雨雷達: 160 × 160 cells of 4 × 4 pixels of its 1000 px image (1.2 km a side), centred on you. The
   // nearest radar that sees where you are (not behind mountains or too far) and still sends images.
   const SIZE = 160, BLOCK = 4, cwaColors = ${JSON.stringify(CWA_RADAR_COLORS)};
-  const cwaGrid = async (s, f) => {
-    const img = await picture(f.url, false), canvas = document.createElement("canvas"), side = SIZE * BLOCK;
-    const at = (v) => Math.round((SIZE / 2 + 0.5) * BLOCK - 0.5 - v); // your pixel lands in the centre cell
+  const cwaGrid = async (s, f, block = BLOCK) => {
+    const img = await picture(f.url, false), canvas = document.createElement("canvas"), side = SIZE * block;
+    const at = (v) => Math.round((SIZE / 2 + 0.5) * block - 0.5 - v); // your pixel lands in the centre cell
     canvas.width = canvas.height = side;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(img, at(s.px[0]), at(s.px[1]));
-    return rainRadarGrid(ctx.getImageData(0, 0, side, side).data, cwaColors, SIZE, BLOCK);
+    return rainRadarGrid(ctx.getImageData(0, 0, side, side).data, cwaColors, SIZE, block);
   };
   const fromCWA = async () => {
     for (const s of cwaRadars) {
@@ -2575,9 +2625,20 @@ addEventListener("load", async () => {
         if (odd > 200 && odd > seen) throw new Error("CWA's radar colours have changed");
         const gaps = s.frames.slice(1).map((f, i) => (f.time - s.frames[i].time) / 60000);
         return { nc: nowcastFrom(grids.map((g) => g.dbz), SIZE, Math.max(0, (Date.now() - newest.time) / 60000), gaps, 15), note: s.note };
-      } catch (e) { /* the next radar, then RainViewer */ }
+      } catch (e) { /* the next radar, then the composite */ }
     }
     return null;
+  };
+  // CWA's composite of all its radars: 160 × 160 cells of 2 × 2 pixels of its 1000 px image (1.2–1.3 km a side),
+  // centred on you. Its colours are the 降雨雷達's; it has no blind sectors, and images every 10 minutes.
+  const fromComposite = async () => {
+    const newest = composite && composite.frames[composite.frames.length - 1];
+    if (!newest || Date.now() - newest.time > 40 * 60e3) return null;
+    const grids = await Promise.all(composite.frames.map((f) => cwaGrid(composite, f, 2)));
+    const seen = grids.reduce((sum, g) => sum + g.seen, 0), odd = grids.reduce((sum, g) => sum + g.odd, 0);
+    if (odd > 200 && odd > seen) throw new Error("CWA's radar colours have changed");
+    const gaps = composite.frames.slice(1).map((f, i) => (f.time - composite.frames[i].time) / 60000);
+    return { nc: nowcastFrom(grids.map((g) => g.dbz), SIZE, Math.max(0, (Date.now() - newest.time) / 60000), gaps, 15), note: composite.note };
   };
   // RainViewer: a 192 × 192 grid of its zoom-7 tiles' pixels (about 1.1 km), centred on you
   const fromRainViewer = async () => {
@@ -2603,22 +2664,24 @@ addEventListener("load", async () => {
     return { nc: nowcastFrom(grids.map((g) => g.dbz), size, Math.max(0, (Date.now() - rv.frames[2].time) / 60000)), note: rv.note };
   };
   try {
-    const found = (cwaRadars.length && (await fromCWA())) || (rv && (await fromRainViewer()));
+    const found = (cwaRadars.length && (await fromCWA())) || (await fromComposite().catch(() => null)) ||
+      (rv && (await fromRainViewer()));
     if (!found) throw new Error("no radar");
     const s = found.nc.steps, wet = s.map((x) => x.mmh > 0), most = Math.max(...s.map((x) => x.mmh));
     const kind = words.kinds[most < 2.5 ? 0 : most < 10 ? 1 : 2], firstWet = wet.indexOf(true), firstDry = wet.indexOf(false);
     const say = (t, min) => t.replace("{kind}", kind).replace("{min}", min);
     box.textContent = wet[0] ? (firstDry < 0 ? say(words.all) : say(words.stop, s[firstDry].min))
-      : firstWet < 0 ? words.none : say(words.start, s[firstWet].min);
+      : firstWet >= 0 ? say(words.start, s[firstWet].min) : found.nc.maybe ? words.maybe[found.nc.maybe] : words.none;
     document.getElementById("nh-chart").innerHTML = s.map((x) =>
       '<i style="height:' + (x.mmh ? Math.min(100, 12 + Math.log2(1 + x.mmh) * 22) : 0) + '%"></i>').join("");
     const mm = s.reduce((sum, x, i) => (i ? sum + ((x.mmh + s[i - 1].mmh) / 2) * (x.min - s[i - 1].min) / 60 : 0), 0);
     document.getElementById("nh-source").textContent = found.note + (mm >= 0.1 ? " " + words.amount.replace("{mm}", mm.toFixed(1)) : "");
     // the hourly card follows the radar for the coming hour: its first sentence, and the hours the radar decides
-    const ro = radarOutlook(plan, box.textContent, s);
+    const ro = radarOutlook(plan, box.textContent, s, found.nc.maybe);
     document.getElementById("outlook").textContent = ro.text;
     [...document.querySelectorAll(".hours li:not(.sun)")].slice(0, plan.decided).forEach((li, i) => {
       const icon = li.querySelector("b"), chance = li.querySelector("small");
+      if (ro.hours[i] === null) return; // rain nearby may come: the forecast's chance stays
       if (ro.hours[i]) { if (!/🌧|⛈/u.test(icon.textContent)) icon.textContent = "🌧️"; return; }
       chance.textContent = "";
       if (/🌧|🌦|⛈/u.test(icon.textContent) && !(i === 0 && plan.keepNow)) icon.textContent = "☁️";
@@ -2947,7 +3010,7 @@ async function savedForecast(place) {
   if (rows.length < 12) return null;
   const today = nowKey.slice(0, 10), tomorrow = addHours(today + "T00", 24).slice(0, 10);
   return { ...last, rows, updating: true, stale: false, errors: [], frames: null, rainRadarTimes: {}, rainFrames: null,
-    radar: last.radar && { ...last.radar, time: null }, // its image is always the latest: no old time on it
+    compositeFrames: null, radar: last.radar && { ...last.radar, time: null }, // its image is always the latest: no old time on it
     station: Date.now() - Date.parse(last.updated) < HOUR ? last.station : null,
     warnings: stillActive(last.warnings), days: (last.days || []).filter((d) => d.day >= today),
     sun: last.loc ? [today, tomorrow].map((day) => ({ day, ...sunTimes(day, last.loc) })) : last.sun,
