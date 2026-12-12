@@ -17,6 +17,8 @@ const FULL = 500, BLOCK = 2, SIZE = 160, RAIN = 15; // composite: 1000 px over 1
 const files = fs.readdirSync(dir).filter((f) => /^CV1_TW_1000_\d{12}\.png$/.test(f)).sort();
 const frames = files.map((f) => {
   const png = decodePNG(fs.readFileSync(path.join(dir, f)));
+  const [x0, y0, x1, y1] = W.COMPOSITE_LEGEND; // its status dots aren't echoes: white, as the page paints them
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) png.rgba.fill(255, (y * 1000 + x) * 4, (y * 1000 + x) * 4 + 4);
   const t = f.match(/(\d{12})/)[1];
   return { time: Date.UTC(+t.slice(0, 4), +t.slice(4, 6) - 1, +t.slice(6, 8), +t.slice(8, 10) - 8, +t.slice(10, 12)),
     dbz: W.rainRadarGrid(png.rgba, W.CWA_RADAR_COLORS, FULL, BLOCK).dbz };

@@ -1222,6 +1222,9 @@ await test("next hour: from the nearest 降雨雷達 within 100 km, else CWA's c
     ["CV1_TW_1000_202610021250.png", "CV1_TW_1000_202610021300.png", "CV1_TW_1000_202610021310.png"]);
   assert.ok(Math.abs(nh.composite.px[0] - 593.7) < 0.1 && Math.abs(nh.composite.px[1] - 244.0) < 0.1, JSON.stringify(nh.composite.px));
   assert.equal(nh.composite.note, "From CWA's radar composite (13:10): the last 20 minutes, carried forward.");
+  // its legend's status dots (green, but not echoes) are painted white before it is read
+  assert.deepEqual(nh.composite.mask, [20, 55, 47, 206]);
+  assert.ok(src.includes('if (s.mask) { ctx.fillStyle = "#fff"; ctx.fillRect(ox + s.mask[0], oy + s.mask[1],'));
   assert.ok(src.includes("(await fromCWA())) || (await fromComposite().catch(() => null)) ||"), "the 降雨雷達, then the composite, then RainViewer");
   fs.writeFileSync(path.join(E.stateDir, "app-nexthour.html"), E.env.html);
   // 樹林 sending no images (as on 2026-12-12 from 13:09): the composite, not 南屯 140 km away
@@ -1296,6 +1299,18 @@ await test("radar card: the map stays over Taiwan; CWA 降雨雷達 tab, nearest
   E.scriptArgs.queryParameters = { place: "高雄市鳳山區" };
   await W.main();
   assert.deepEqual(stations(E.env.html), ["林園", "南屯", "樹林"]);
+  // 樹林 sending no images (2026-12-12 from 13:09): the tab opens on the nearest radar still sending, with its
+  // Play; 樹林 goes last, its old image marked so
+  reset({ at: E.tw("2026-10-02T13:20") });
+  E.keychain.set("CWA_API_KEY", "KEY");
+  E.net.radarsDown = ["RCSL"];
+  E.setConfig({ runsInApp: true });
+  await W.main();
+  assert.deepEqual(stations(E.env.html), ["南屯", "林園", "樹林"]);
+  assert.ok(/<button id="cwa-play" type="button">▶︎ Play<\/button>/.test(E.env.html), "南屯's Play");
+  const cwaNotes = JSON.parse(E.env.html.match(/cwaNotes = (\[.*?\]);/)[1]);
+  assert.equal(cwaNotes[2], "CWA rain radar at 樹林 13:08 (no newer images) · the blue dot is you");
+  assert.ok(cwaNotes[0].startsWith("CWA rain radar at 南屯 ") && cwaNotes[0].includes(", every 2 minutes"));
 });
 
 await test("swiping: dots for each place, a slide-in from the side swiped, neighbours loaded ahead", async () => {
@@ -1737,6 +1752,8 @@ if (process.env.OFFLINE) {
       for (const f of picked) {
         const png = decodePNG(Buffer.from(await (await fetch(W.CWA_SITE + "Data/radar/" + f.path)).arrayBuffer()));
         assert.deepEqual([png.width, png.height], [1000, 1000]);
+        const [x0, y0, x1, y1] = W.COMPOSITE_LEGEND; // painted white, as the page does
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) png.rgba.fill(255, (y * 1000 + x) * 4, (y * 1000 + x) * 4 + 4);
         grids.push(W.rainRadarGrid(radarCrop(png.rgba, 1000, W.compositePixel(town), 160, 2), W.CWA_RADAR_COLORS, 160, 2));
       }
       const seen = grids.reduce((n, g) => n + g.seen, 0), odd = grids.reduce((n, g) => n + g.odd, 0);

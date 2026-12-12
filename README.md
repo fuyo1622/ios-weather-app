@@ -111,7 +111,8 @@ Scriptable always shows its own bar (with Close) above a page it presents; its A
   lowest beam passes over the shallow drizzle of the winter monsoon, and its shaded sectors (behind mountains)
   count as unseen. There, and whenever the nearest 降雨雷達 stops sending (樹林 did from 13:09 on 2026-12-12, which
   had left Taipei on 南屯, 140 km away and blind to its rain), the card uses CWA's composite of all seven of its
-  radars: the same colours, 1.2–1.3 km cells, an image every 10 minutes. So 317 of the 368 townships use their
+  radars: the same colours, 1.2–1.3 km cells, an image every 10 minutes (each 10–25 minutes late, so the card carries
+  it further forward). So 317 of the 368 townships use their
   nearest 降雨雷達, 10 the next one, and 41 the composite (most of Hualien and Taitung, Penghu, Kinmen, Matsu);
   RainViewer's last three frames only when CWA's website can't be read. The card says which radar it used, and how
   much rain it brings ("About 0.8 mm in the next hour"). Rain is what CWA's radars colour green or warmer (15 dBZ
@@ -138,7 +139,7 @@ Scriptable always shows its own bar (with Close) above a page it presents; its A
   Taiwan; without it, CWA's latest radar image) on a map that stays over Taiwan, Kinmen, Matsu and Lanyu. Its tiles
   are drawn without RainViewer's see-through tan (under 15 dBZ), which on dry days is mostly clutter.
   *CWA rain radar* shows CWA's 降雨雷達 (樹林, 南屯, 林園; every 2 minutes, 150 km around each), nearest first, with
-  your position on it. Its image is about 1 MB, so it loads only when you open the tab. **Play** replays every image
+  your position on it; one that has sent no images for 40 minutes goes last, marked "no newer images". Its image is about 1 MB, so it loads only when you open the tab. **Play** replays every image
   of that radar's last 30 minutes (about one every 2 minutes, so the rain moves smoothly, where the moving radar has
   one every 10): the 1000 px versions from CWA's website, about 4 MB, load only when you tap Play, and Pause goes back
   to the latest image.

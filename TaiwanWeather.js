@@ -686,16 +686,16 @@ async function fetchRainRadarFrames() {
   return frames;
 }
 
-// CWA's radar composite of the last 40 minutes (every 10), newest first: [{ time, path }], from the list its website
-// animates (Observe_radar.js, the last 24 hours). The next-hour card falls back on it where no 降雨雷達 is near
-// enough, sees you, or still sends (1000 px images, about 200 KB).
+// CWA's radar composite of the last hour (every 10 minutes; each comes 10–25 minutes late), newest first:
+// [{ time, path }], from the list its website animates (Observe_radar.js, the last 24 hours). The next-hour card
+// falls back on it where no 降雨雷達 is near enough, sees you, or still sends (1000 px images, about 200 KB).
 async function fetchCompositeFrames() {
   const req = new Request(CWA_SITE + "Data/js/obs_img/Observe_radar.js");
   req.timeoutInterval = 10;
   const text = await req.loadString().catch((e) => { throw new Error("CWA radar composite: " + e.message); }), frames = [];
   for (const [path, t] of text.matchAll(/CV1_TW_1000_(\d{12})\.png/g)) {
     const time = Date.UTC(+t.slice(0, 4), +t.slice(4, 6) - 1, +t.slice(6, 8), +t.slice(8, 10) - 8, +t.slice(10, 12)); // Taiwan time
-    if (Date.now() - time < 40 * 60e3 && !frames.some((f) => f.time === time)) frames.push({ time, path });
+    if (Date.now() - time < 60 * 60e3 && !frames.some((f) => f.time === time)) frames.push({ time, path });
   }
   if (!frames.length) throw new Error("CWA radar composite: no recent images");
   return frames.sort((a, b) => b.time - a.time);
@@ -1367,7 +1367,7 @@ const WORDS = {
     gusts: (v) => ` Wind gusts up to ${v} m/s.`, sunrise: "Sunrise", sunset: "Sunset", days: (n) => `${n}-day forecast`,
     radar: "Rain radar", radarNote: (src, t) => `${src}${t ? " " + t : ""} · the blue dot is you`, play: "Play", pause: "Pause",
     mapOffline: "The map needs an internet connection.", radarTabs: ["Moving radar", "CWA rain radar"],
-    cwaRadarNote: (name, t) => `CWA rain radar at ${name}${t ? " " + t : ""}, every 2 minutes · the blue dot is you`,
+    cwaRadarNote: (name, t, stopped) => `CWA rain radar at ${name}${t ? " " + t : ""}${stopped ? " (no newer images)" : ", every 2 minutes"} · the blue dot is you`,
     nextHour: "Next hour", nhNone: "No rain in the next hour.", nhStart: "{kind} rain starting in about {min} min.",
     nhStop: "{kind} rain stopping in about {min} min.", nhAll: "{kind} rain for the next hour.",
     nhKinds: ["Light", "Moderate", "Heavy"], nhUnavailable: "The radar isn't available right now.",
@@ -1495,7 +1495,7 @@ so sources that keep missing here lose weight. Temperature error (°C) per sourc
     gusts: (v) => `陣風最大每秒 ${v} 公尺。`, sunrise: "日出", sunset: "日落", days: (n) => `${n} 天預報`,
     radar: "雷達回波", radarNote: (src, t) => `${src}${t ? " " + t : ""} · 藍點是你的位置`, play: "播放", pause: "暫停",
     mapOffline: "地圖需要網路連線。", radarTabs: ["動態雷達", "降雨雷達"],
-    cwaRadarNote: (name, t) => `氣象署降雨雷達（${name}）${t ? " " + t : ""}，每 2 分鐘更新 · 藍點是你的位置`,
+    cwaRadarNote: (name, t, stopped) => `氣象署降雨雷達（${name}）${t ? " " + t : ""}${stopped ? "（之後沒有新影像）" : "，每 2 分鐘更新"} · 藍點是你的位置`,
     nextHour: "未來一小時", nhNone: "未來一小時不會下雨。", nhStart: "約 {min} 分鐘後開始下{kind}。",
     nhStop: "{kind}約 {min} 分鐘後停。", nhAll: "未來一小時都會下{kind}。",
     nhKinds: ["小雨", "中雨", "大雨"], nhUnavailable: "目前無法取得雷達資料。",
@@ -1806,6 +1806,9 @@ const RAIN_RADAR_REACH_KM = 100;
 function compositePixel(loc) {
   return [(loc.longitude - 118) / 6 * 1000 - 0.5, (26.5 - loc.latitude) / 6 * 1000 - 0.5];
 }
+// Its legend's status dot for each radar (top left, x0, y0, x1, y1 in its pixels, checked 2026-12-12): painted white
+// before it is read, as they aren't echoes (金門's area takes them in, and they outnumber light rain there).
+const COMPOSITE_LEGEND = [20, 55, 47, 206];
 // Where loc falls on a 降雨雷達 image (3600 or 1000 px), in pixels from its top-left corner.
 function rainRadarPixel(radar, loc, size = 3600) {
   const k = (1779 / 150) * (size / 3600), rad = Math.PI / 180, c = size / 2 - 0.5;
@@ -2092,13 +2095,15 @@ function detailHTML(r, ui = {}) {
     url: `${r.frames.host}${f.path}/256/{z}/{x}/{y}/2/0_0.png`, time: hm(((f.time / 60000) + 8 * 60) % 1440) })) : [];
   const cwaRadar = r.radar && r.radar.url ? { url: r.radar.url, bounds: r.radar.bounds, time: r.radar.time ? String(r.radar.time).slice(11, 16) : "" } : null;
   const mapSource = frames.length ? 2 : cwaRadar ? 1 : 0;
-  // CWA's 降雨雷達 as a second tab, nearest radar first; its image (about 1 MB) loads only when opened.
+  // CWA's 降雨雷達 as a second tab, nearest radar first; its image (about 1 MB) loads only when opened. A radar that
+  // has sent no images for 40 minutes (樹林 from 13:09 on 2026-12-12) goes last, its old image marked so.
   const rainRadars = r.loc ? RAIN_RADARS.map((s) => ({ name: s.name, km: distanceKm(r.loc, s), px: rainRadarPixel(s, r.loc),
     url: `https://cwaopendata.s3.ap-northeast-1.amazonaws.com/Observation/${s.id}.png`,
     time: String((r.rainRadarTimes || {})[s.id] || "").slice(11, 16),
+    stopped: !!r.rainFrames && !(r.rainFrames[s.code] || []).length,
     // its Play: every image of the last 30 minutes, from CWA's website (1000 px frames of the same picture)
     replay: replayFrames((r.rainFrames || {})[s.code]).map((f) => ({ url: CWA_SITE + "Data/radar_rain/" + f.path,
-      time: hm(((f.time / 60000) + 8 * 60) % 1440) })) })).sort((a, b) => a.km - b.km) : [];
+      time: hm(((f.time / 60000) + 8 * 60) % 1440) })) })).sort((a, b) => a.stopped - b.stopped || a.km - b.km) : [];
   const radar = mapSource && r.loc ? card(`🛰️ ${w.radar}`,
     // full screen (its icon drawn here rather than a font's arrow, so it shows the same everywhere), and back
     `<button type="button" class="expand" id="map-full" aria-label="${w.d.full}"><svg viewBox="0 0 20 20" width="16" height="16" ` +
@@ -2110,7 +2115,7 @@ function detailHTML(r, ui = {}) {
     `<div id="cwa-view" hidden><div class="tabs" id="stations">${rainRadars.map((s, i) =>
       `<button type="button" data-i="${i}"${i ? "" : ' class="on"'}>${s.name}</button>`).join("")}</div>` +
     `<div id="cwa-map"></div><p class="note"><button id="cwa-play" type="button"${rainRadars[0].replay.length > 1 ? "" : " hidden"}>` +
-    `▶︎ ${w.play}</button><span id="cwa-note">${esc(w.cwaRadarNote(rainRadars[0].name, rainRadars[0].time))}</span></p></div>` +
+    `▶︎ ${w.play}</button><span id="cwa-note">${esc(w.cwaRadarNote(rainRadars[0].name, rainRadars[0].time, rainRadars[0].stopped))}</span></p></div>` +
     `<p class="note" id="radar-note">` + (frames.length ? `<button id="play" type="button">▶︎ ${w.play}</button> ` : "") +
     `<span id="radar-time">${esc(w.radarNote(frames.length ? "RainViewer" : w.radar, frames.length ? frames[frames.length - 1].time : cwaRadar.time))}</span></p>`,
     "radar") : "";
@@ -2124,7 +2129,7 @@ function detailHTML(r, ui = {}) {
       frames: list.map((f) => ({ url: CWA_SITE + "Data/radar_rain/" + f.path, time: f.time })),
       note: w.nhFromCWA(s.name, twHM(list[list.length - 1].time)) })) : [];
   const cf = r.loc ? pickFrames(r.compositeFrames) : [];
-  const nhComposite = cf.length >= 2 ? { px: compositePixel(r.loc), frames: cf.map((f) => ({ url: CWA_SITE + "Data/radar/" + f.path,
+  const nhComposite = cf.length >= 2 ? { px: compositePixel(r.loc), mask: COMPOSITE_LEGEND, frames: cf.map((f) => ({ url: CWA_SITE + "Data/radar/" + f.path,
     time: f.time })), note: w.nhFromComposite(twHM(cf[cf.length - 1].time)) } : null;
   const nhRV = frames.length >= 3 ? { host: r.frames.host, frames: r.frames.frames.slice(-3), note: w.nhFromRV(frames[frames.length - 1].time) } : null;
   const nextHour = r.loc && (nhRadars.length || nhComposite || nhRV) ? card(`☔ ${w.nextHour}`, `<p class="summary" id="nh-text">${w.loading}</p>` +
@@ -2457,7 +2462,7 @@ ${radar ? `<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/lea
 <script>
 const here = [${r.loc.latitude}, ${r.loc.longitude}], frames = ${JSON.stringify(frames)}, cwa = ${JSON.stringify(cwaRadar)};
 const note = ${JSON.stringify(frames.map((f) => w.radarNote("RainViewer", f.time)))};
-const rainRadars = ${JSON.stringify(rainRadars)}, cwaNotes = ${JSON.stringify(rainRadars.map((s) => w.cwaRadarNote(s.name, s.time)))};
+const rainRadars = ${JSON.stringify(rainRadars)}, cwaNotes = ${JSON.stringify(rainRadars.map((s) => w.cwaRadarNote(s.name, s.time, s.stopped)))};
 const replayNotes = ${JSON.stringify(rainRadars.map((s) => s.replay.map((f) => w.cwaRadarNote(s.name, f.time))))};
 const playLabel = ${JSON.stringify("▶︎ " + w.play)}, pauseLabel = ${JSON.stringify("❚❚ " + w.pause)};
 const TAIWAN = [[20.6, 117.6], [27.0, 123.4]]; // Taiwan with Kinmen, Matsu and Lanyu: the map can't wander off
@@ -2607,8 +2612,9 @@ addEventListener("load", async () => {
     const img = await picture(f.url, false), canvas = document.createElement("canvas"), side = SIZE * block;
     const at = (v) => Math.round((SIZE / 2 + 0.5) * block - 0.5 - v); // your pixel lands in the centre cell
     canvas.width = canvas.height = side;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, at(s.px[0]), at(s.px[1]));
+    const ctx = canvas.getContext("2d"), ox = at(s.px[0]), oy = at(s.px[1]);
+    ctx.drawImage(img, ox, oy);
+    if (s.mask) { ctx.fillStyle = "#fff"; ctx.fillRect(ox + s.mask[0], oy + s.mask[1], s.mask[2] - s.mask[0], s.mask[3] - s.mask[1]); }
     return rainRadarGrid(ctx.getImageData(0, 0, side, side).data, cwaColors, SIZE, block);
   };
   const fromCWA = async () => {
