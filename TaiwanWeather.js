@@ -817,8 +817,11 @@ function rainRadarGrid(px, colors, size, block) {
 // Backtested on 24 hours of CWA's composite (2026-12-11/12, 16,851 forecasts for 123 townships; tools/
 // nowcast-backtest.mjs --app): rain came within the hour after 63 % of the "rain" answers, 19 % of the "maybe"s and
 // 1.5 % of the "no rain"s (3.0 % with no "maybe"). Following 30, 40 or 60 minutes of motion caught no more rain.
+// blind: the newest grid's cells the radar can't see. A step whose 3 × 3 cells are mostly blind is unseen, not dry;
+// with no rain to show a direction, the worst of 8 directions at 30 km/h counts, and every step is unseen. From 3
+// steps (15 minutes) on, unseen is true, and an answer that would be "no rain" is maybe "unseen" (see fillUnseen).
 // Runs in the full view's page (passed in with toString()), so it must not use anything outside itself.
-function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20) {
+function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20, blind = null) {
   const at = (g, x, y) => (x < 0 || y < 0 || x >= size || y >= size ? 0 : g[Math.round(y) * size + Math.round(x)]);
   // the shift carrying grid a onto grid b with the smallest mean difference where either has rain, per minute
   const shift = (a, b, minutes) => {
@@ -844,12 +847,26 @@ function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20) {
     : { dx: 0, dy: 0 };
   const c = size / 2, last = frames[frames.length - 1];
   const steps = [];
+  const hidden = (x, y) => { // is most of the 3 × 3 around (x, y) blind?
+    let n = 0;
+    if (blind) for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) n += at(blind, x + ox, y + oy);
+    return n >= 5;
+  };
   for (let min = 0; min <= 60; min += 5) {
     const back = min + ageMin; // minutes: rain arriving here then is now this far upstream
     const near = [];
     for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) near.push(at(last, c - v.dx * back + ox, c - v.dy * back + oy));
     const dbz = near.sort((a, b) => b - a)[1]; // the second highest of the 3 × 3: one stray pixel isn't rain
-    steps.push({ min, dbz, mmh: dbz >= RAIN ? Math.pow(Math.pow(10, dbz / 10) / 200, 1 / 1.6) : 0 }); // Marshall–Palmer
+    steps.push({ min, dbz, mmh: dbz >= RAIN ? Math.pow(Math.pow(10, dbz / 10) / 200, 1 / 1.6) : 0, // Marshall–Palmer
+      unseen: hidden(c - v.dx * back, c - v.dy * back) });
+  }
+  let unseen = steps.filter((x) => x.unseen).length >= 3;
+  if (!moves.length) { // no rain in view to show a direction: it could come from any side
+    for (let d = 0; d < 8 && !unseen; d++) {
+      const far = (min) => [c + Math.cos(d * Math.PI / 4) * 0.41 * min, c + Math.sin(d * Math.PI / 4) * 0.41 * min];
+      unseen = steps.filter((x) => hidden(...far(x.min + ageMin))).length >= 3;
+    }
+    if (unseen) for (const x of steps) x.unseen = true;
   }
   let near = false, weak = false;
   if (!steps.some((x) => x.mmh > 0)) {
@@ -861,7 +878,18 @@ function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20) {
       if (cells >= 2) near = true;
     }
   }
-  return { steps, motion: v, moving: moves.length > 0, maybe: near ? "near" : weak ? "weak" : false };
+  const dry = !steps.some((x) => x.mmh > 0);
+  return { steps, motion: v, moving: moves.length > 0, unseen,
+    maybe: near ? "near" : weak ? "weak" : dry && unseen ? "unseen" : false };
+}
+
+// A 降雨雷達's next hour (nowcastFrom()'s) with the steps it can't see filled from the composite's, whose other radars
+// may see there. Where it does see, the 降雨雷達 stays: its images are 10–25 minutes fresher.
+// Runs in the full view's page (passed in with toString()), so it must not use anything outside itself.
+function fillUnseen(nc, composite) {
+  const steps = nc.steps.map((s, i) => (s.unseen && composite.steps[i].dbz > s.dbz ? composite.steps[i] : s));
+  const wet = steps.some((s) => s.mmh > 0), near = nc.maybe === "near" || composite.maybe === "near";
+  return { ...nc, steps, unseen: false, maybe: wet ? false : near ? "near" : steps.some((s) => s.dbz >= 10) ? "weak" : false };
 }
 
 // What the hourly card says once the radar has been read, so it never contradicts the next-hour card: the radar's
@@ -1374,7 +1402,9 @@ const WORDS = {
     nhFromCWA: (name, t) => `From CWA's ${name} rain radar (${t}): the last 20 minutes, carried forward.`,
     nhFromRV: (t) => `From RainViewer's radar (${t}): the last 20 minutes, carried forward.`, min30: "30 min", min60: "60 min",
     nhFromComposite: (t) => `From CWA's radar composite (${t}): the last 20 minutes, carried forward.`,
-    nhMaybe: { near: "Rain nearby: it may reach you within the hour.", weak: "Drizzle possible within the hour." },
+    nhFromBoth: (name, t, t2) => `From CWA's ${name} rain radar (${t}) and, where it can't see, the composite (${t2}): the last 20 minutes, carried forward.`,
+    nhMaybe: { near: "Rain nearby: it may reach you within the hour.", weak: "Drizzle possible within the hour.",
+      unseen: "No rain in sight, but the radar can't see everywhere it could come from." },
     nhAmount: (mm) => `About ${mm} mm in the next hour.`,
     air: "Air quality", aqiLevels: ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous"],
     aqiNote: (pm) => `${pm != null ? `PM2.5 ${pm} µg/m³ · ` : ""}US AQI, model estimate`,
@@ -1502,7 +1532,9 @@ so sources that keep missing here lose weight. Temperature error (°C) per sourc
     nhFromCWA: (name, t) => `依氣象署${name}降雨雷達（${t}）過去 20 分鐘的回波推估。`,
     nhFromRV: (t) => `依 RainViewer 雷達（${t}）過去 20 分鐘的回波推估。`, min30: "30 分", min60: "60 分",
     nhFromComposite: (t) => `依氣象署雷達回波合成圖（${t}）過去 20 分鐘的回波推估。`,
-    nhMaybe: { near: "附近有雨，一小時內可能會下到這裡。", weak: "未來一小時可能有毛毛雨。" },
+    nhFromBoth: (name, t, t2) => `依氣象署${name}降雨雷達（${t}），看不到的地方用雷達回波合成圖（${t2}），以過去 20 分鐘的回波推估。`,
+    nhMaybe: { near: "附近有雨，一小時內可能會下到這裡。", weak: "未來一小時可能有毛毛雨。",
+      unseen: "雷達沒看到雨，但雨可能來的方向有部分看不到。" },
     nhAmount: (mm) => `未來一小時約 ${mm} 毫米。`,
     air: "空氣品質", aqiLevels: ["良好", "普通", "對敏感族群不健康", "對所有族群不健康", "非常不健康", "危害"],
     aqiNote: (pm) => `${pm != null ? `PM2.5 ${pm} µg/m³ · ` : ""}美國 AQI 標準，模式估計`,
@@ -2123,12 +2155,13 @@ function detailHTML(r, ui = {}) {
   // of the nearest CWA 降雨雷達 that sees where you are (every 2 minutes, within 100 km), else CWA's composite of all
   // its radars (every 10 minutes), else RainViewer's.
   const twHM = (ms) => hm((ms / 60000 + 8 * 60) % 1440);
+  const cf = r.loc ? pickFrames(r.compositeFrames) : [];
   const nhRadars = r.loc ? RAIN_RADARS.map((s) => ({ s, km: distanceKm(r.loc, s) })).filter((x) => x.km <= RAIN_RADAR_REACH_KM)
     .sort((a, b) => a.km - b.km).map(({ s }) => ({ s, frames: pickFrames((r.rainFrames || {})[s.code]) }))
     .filter((x) => x.frames.length >= 2).map(({ s, frames: list }) => ({ name: s.name, px: rainRadarPixel(s, r.loc, 1000),
       frames: list.map((f) => ({ url: CWA_SITE + "Data/radar_rain/" + f.path, time: f.time })),
-      note: w.nhFromCWA(s.name, twHM(list[list.length - 1].time)) })) : [];
-  const cf = r.loc ? pickFrames(r.compositeFrames) : [];
+      note: w.nhFromCWA(s.name, twHM(list[list.length - 1].time)),
+      noteBoth: cf.length ? w.nhFromBoth(s.name, twHM(list[list.length - 1].time), twHM(cf[cf.length - 1].time)) : "" })) : [];
   const nhComposite = cf.length >= 2 ? { px: compositePixel(r.loc), mask: COMPOSITE_LEGEND, frames: cf.map((f) => ({ url: CWA_SITE + "Data/radar/" + f.path,
     time: f.time })), note: w.nhFromComposite(twHM(cf[cf.length - 1].time)) } : null;
   const nhRV = frames.length >= 3 ? { host: r.frames.host, frames: r.frames.frames.slice(-3), note: w.nhFromRV(frames[frames.length - 1].time) } : null;
@@ -2593,6 +2626,7 @@ ${nextHour ? `<script>
 ${radarDBZ.toString()}
 ${rainRadarGrid.toString()}
 ${nowcastFrom.toString()}
+${fillUnseen.toString()}
 ${radarOutlook.toString()}
 addEventListener("load", async () => {
   const words = ${JSON.stringify(nhWords)}, cwaRadars = ${JSON.stringify(nhRadars)}, composite = ${JSON.stringify(nhComposite)}, rv = ${JSON.stringify(nhRV)};
@@ -2630,13 +2664,16 @@ addEventListener("load", async () => {
         const seen = grids.reduce((sum, g) => sum + g.seen, 0), odd = grids.reduce((sum, g) => sum + g.odd, 0);
         if (odd > 200 && odd > seen) throw new Error("CWA's radar colours have changed");
         const gaps = s.frames.slice(1).map((f, i) => (f.time - s.frames[i].time) / 60000);
-        return { nc: nowcastFrom(grids.map((g) => g.dbz), SIZE, Math.max(0, (Date.now() - newest.time) / 60000), gaps, 15), note: s.note };
+        const nc = nowcastFrom(grids.map((g) => g.dbz), SIZE, Math.max(0, (Date.now() - newest.time) / 60000), gaps, 15, last.blind);
+        // blind on the way the rain comes: the composite of all the radars fills that in, if it can be had
+        const other = nc.unseen ? await fromComposite().catch(() => null) : null;
+        return other ? { nc: fillUnseen(nc, other.nc), note: s.noteBoth } : { nc, note: s.note };
       } catch (e) { /* the next radar, then the composite */ }
     }
     return null;
   };
   // CWA's composite of all its radars: 160 × 160 cells of 2 × 2 pixels of its 1000 px image (1.2–1.3 km a side),
-  // centred on you. Its colours are the 降雨雷達's; it has no blind sectors, and images every 10 minutes.
+  // centred on you. Its colours are the 降雨雷達's; it marks no blind sectors, and has images every 10 minutes.
   const fromComposite = async () => {
     const newest = composite && composite.frames[composite.frames.length - 1];
     if (!newest || Date.now() - newest.time > 40 * 60e3) return null;

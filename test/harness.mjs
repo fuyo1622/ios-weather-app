@@ -269,6 +269,47 @@ await test("next-hour nowcast: rain passing just beside your path, or weak echoe
   assert.ok(over(16, 20).maybe === "weak" && over(16, 20).steps.every((s) => s.mmh === 0));
 });
 
+await test("next-hour nowcast: a path the radar can't see isn't dry; the composite fills it in, the radar stays where it sees", () => {
+  const size = 96, grid = (paint) => {
+    const g = new Uint8Array(size * size);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) g[y * size + x] = paint(x, y);
+    return g;
+  };
+  const disc = (x, y, cx, cy, r = 6) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+  // rain moving east (4 cells in 10 minutes) well north of you shows the way it moves; west of x = 40 is shaded
+  const seen = [52, 56, 60].map((cx) => grid((x, y) => (disc(x, y, cx, 22) ? 30 : 0)));
+  const west = grid((x) => (x < 40 ? 1 : 0)), east = grid((x) => (x > 56 ? 1 : 0)), none = grid(() => 0);
+  const run = (frames, blind) => W.nowcastFrom(frames, size, 0, [10, 10], 15, blind);
+  const hidden = run(seen, west);
+  assert.deepEqual(hidden.motion, { dx: 0.4, dy: 0 });
+  assert.ok(hidden.unseen && hidden.maybe === "unseen", "not a plain no rain");
+  assert.deepEqual(hidden.steps.filter((s) => s.unseen).map((s) => s.min), [25, 30, 35, 40, 45, 50, 55, 60], "from x = 38 on back");
+  assert.ok(!run(seen, east).unseen && run(seen, east).maybe === false, "shaded where the rain goes, not where it comes from");
+  assert.ok(!run(seen, none).unseen && !run(seen).unseen);
+  // two steps blind (10 minutes) is little enough to live with
+  assert.equal(run(seen, grid((x) => (x >= 33 && x <= 36 ? 1 : 0))).unseen, false);
+  // no rain in view: it could come from any side, so a shaded sector within the hour's reach counts, on either side
+  const empty = [none, none, none];
+  assert.ok(run(empty, west).unseen && run(empty, west).steps.every((s) => s.unseen) && run(empty, east).maybe === "unseen");
+  assert.ok(!run(empty, none).unseen && run(empty, none).maybe === false);
+  // the composite, whose other radars see the shaded part: a shower there reaches you in about 40 minutes
+  const composite = W.nowcastFrom([16, 20, 24].map((cx) => grid((x, y) => (disc(x, y, cx, 48) || disc(x, y, cx + 36, 22) ? 30 : 0))), size, 0, [10, 10], 15);
+  const both = W.fillUnseen(hidden, composite), first = both.steps.find((s) => s.mmh > 0);
+  assert.ok(first && first.min >= 35 && first.min <= 45 && both.maybe === false, JSON.stringify(first));
+  // it sees nothing there either: a plain no rain now
+  assert.deepEqual([W.fillUnseen(hidden, run(seen)).maybe, W.fillUnseen(hidden, run(seen)).steps.some((s) => s.mmh > 0)], [false, false]);
+  // drizzle or rain beside the path on the composite: maybe
+  const weak = { steps: hidden.steps.map((s) => ({ min: s.min, dbz: 12, mmh: 0 })), maybe: "weak" };
+  assert.equal(W.fillUnseen(hidden, weak).maybe, "weak");
+  assert.equal(W.fillUnseen(hidden, { ...run(seen), maybe: "near" }).maybe, "near");
+  // where the 降雨雷達 sees, its fresher images stay: rain over you now, that an older composite hasn't got, and dry
+  // steps where the composite still has rain
+  const now = run([52, 56, 60].map((cx) => grid((x, y) => (disc(x, y, cx, 22) || disc(x, y, cx - 12, 48) ? 30 : 0))), west);
+  assert.ok(now.steps[0].mmh > 0 && now.unseen && W.fillUnseen(now, run(empty)).steps[0].mmh > 0);
+  const early = { steps: hidden.steps.map((s) => ({ min: s.min, dbz: s.min <= 10 ? 30 : 0, mmh: s.min <= 10 ? 2.7 : 0 })), maybe: false };
+  assert.ok(W.fillUnseen(hidden, early).steps.every((s) => s.mmh === 0));
+});
+
 await test("radar colours: RainViewer's colours read back as dBZ; its see-through tan (clutter, drizzle) is dry", () => {
   const colors = W.RAINVIEWER_COLORS.split(" "), rgb = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
   assert.equal(colors.length, 51, "15 to 65 dBZ");
@@ -1183,7 +1224,7 @@ await test("next-hour radar: the 降雨雷達's green (15 dBZ, drizzle) is rain;
   for (let y = 40; y < 56; y++) for (let x = 40; x < 56; x++) drizzle[y * size + x] = 17; // green over you
   assert.ok(W.nowcastFrom([drizzle, drizzle, drizzle], size, 0, [10, 10], 15).steps.every((s) => s.mmh > 0.3 && s.mmh < 0.5));
   assert.ok(W.nowcastFrom([drizzle, drizzle, drizzle], size, 0).steps.every((s) => s.mmh === 0));
-  assert.ok(src.includes("SIZE, Math.max(0, (Date.now() - newest.time) / 60000), gaps, 15)"), "the page reads the 降雨雷達 from 15 dBZ");
+  assert.ok(src.includes("SIZE, Math.max(0, (Date.now() - newest.time) / 60000), gaps, 15, last.blind)"), "the page reads the 降雨雷達 from 15 dBZ");
 });
 
 // What the page's next-hour script is given: its words, the 降雨雷達 to try (nearest first) and RainViewer's frames.
@@ -1226,6 +1267,10 @@ await test("next hour: from the nearest 降雨雷達 within 100 km, else CWA's c
   assert.deepEqual(nh.composite.mask, [20, 55, 47, 206]);
   assert.ok(src.includes('if (s.mask) { ctx.fillStyle = "#fff"; ctx.fillRect(ox + s.mask[0], oy + s.mask[1],'));
   assert.ok(src.includes("(await fromCWA())) || (await fromComposite().catch(() => null)) ||"), "the 降雨雷達, then the composite, then RainViewer");
+  // where the 降雨雷達 can't see the way the rain comes, the composite fills in, and the card says so
+  assert.equal(shulin.noteBoth, "From CWA's 樹林 rain radar (13:19) and, where it can't see, the composite (13:10): the last 20 minutes, carried forward.");
+  assert.ok(E.env.html.includes("function fillUnseen(") && src.includes("nc.unseen ? await fromComposite().catch(() => null) : null"));
+  assert.equal(nh.words.maybe.unseen, "No rain in sight, but the radar can't see everywhere it could come from.");
   fs.writeFileSync(path.join(E.stateDir, "app-nexthour.html"), E.env.html);
   // 樹林 sending no images (as on 2026-12-12 from 13:09): the composite, not 南屯 140 km away
   reset({ at: E.tw("2026-10-02T13:20") });
@@ -1259,7 +1304,8 @@ await test("next hour: from the nearest 降雨雷達 within 100 km, else CWA's c
   await W.main();
   assert.equal(nhConfig(E.env.html).cwaRadars[0].note, "依氣象署樹林降雨雷達（13:19）過去 20 分鐘的回波推估。");
   assert.equal(nhConfig(E.env.html).composite.note, "依氣象署雷達回波合成圖（13:10）過去 20 分鐘的回波推估。");
-  assert.deepEqual(nhConfig(E.env.html).words.maybe, { near: "附近有雨，一小時內可能會下到這裡。", weak: "未來一小時可能有毛毛雨。" });
+  assert.deepEqual(nhConfig(E.env.html).words.maybe, { near: "附近有雨，一小時內可能會下到這裡。", weak: "未來一小時可能有毛毛雨。",
+    unseen: "雷達沒看到雨，但雨可能來的方向有部分看不到。" });
 });
 
 await test("radar card: the map stays over Taiwan; CWA 降雨雷達 tab, nearest radar first, your position on its image", async () => {

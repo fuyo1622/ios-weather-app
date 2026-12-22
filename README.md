@@ -117,6 +117,12 @@ Scriptable always shows its own bar (with Close) above a page it presents; its A
   RainViewer's last three frames only when CWA's website can't be read. The card says which radar it used, and how
   much rain it brings ("About 0.8 mm in the next hour"). Rain is what CWA's radars colour green or warmer (15 dBZ
   and up, from drizzle at 0.3 mm/h); single stray cells count as dry; RainViewer's frames count from 20 dBZ.
+  The way the rain comes counts too, not only where you are: when 15 minutes or more of its path over the next hour
+  is in the 降雨雷達's shaded sectors, or, with no rain in view, any side it could come from (at 30 km/h) is, the
+  composite fills in those minutes (73 of the 327 townships on a 降雨雷達 have such a side). Without the composite,
+  the card says "No rain in sight, but the radar can't see everywhere it could come from". Tried on 24 hours of real
+  rain under the radars' real shaded sectors (466 cases, 2026-12-22), wrong "no rain"s fell from 37 to 27. The
+  composite marks no blind sectors, and low rain under the beam isn't shaded, so neither can be told from dry.
   The card gives one of three answers:
   - **Rain** on the way, now or later ("Light rain starting in about 20 min").
   - **Maybe**: no rain on the path, but rain passing within about 2.5 km of it ("Rain nearby: it may reach you
