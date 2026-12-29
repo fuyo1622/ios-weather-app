@@ -260,11 +260,12 @@ await test("next-hour nowcast: rain passing just beside your path, or weak echoe
   // passing 14 cells north (about 17 km): no rain, and none nearby
   const far = run(34);
   assert.ok(far.steps.every((s) => s.mmh === 0) && !far.maybe);
-  // echoes of 12 dBZ over you (blue on CWA's radars, too weak to be followed: they stay put): not rain, but it may
-  // come; 8 dBZ: no
+  // blue echoes over you, 5 to 14 dBZ on CWA's radars (too weak to be followed: they stay put): not rain, but
+  // drizzle may fall, from light blue as often as from dark; under 5 dBZ: no
   const over = (dbz, rain = 15) => { const g = band(48, 48, 6, dbz); return W.nowcastFrom([g, g, g], size, 0, [10, 10], rain); };
   assert.ok(over(12).steps.every((s) => s.mmh === 0) && over(12).maybe === "weak", "drizzle possible");
-  assert.equal(over(8).maybe, false);
+  assert.ok(over(5).steps.every((s) => s.mmh === 0) && over(5).maybe === "weak" && over(9).maybe === "weak");
+  assert.equal(over(4).maybe, false);
   // RainViewer (rain from 20 dBZ): 16 dBZ over you may come
   assert.ok(over(16, 20).maybe === "weak" && over(16, 20).steps.every((s) => s.mmh === 0));
 });
@@ -301,6 +302,8 @@ await test("next-hour nowcast: a path the radar can't see isn't dry; the composi
   // drizzle or rain beside the path on the composite: maybe
   const weak = { steps: hidden.steps.map((s) => ({ min: s.min, dbz: 12, mmh: 0 })), maybe: "weak" };
   assert.equal(W.fillUnseen(hidden, weak).maybe, "weak");
+  const faint = (dbz) => W.fillUnseen(hidden, { steps: weak.steps.map((s) => ({ ...s, dbz })), maybe: false }).maybe;
+  assert.deepEqual([faint(5), faint(4)], ["weak", false], "light blue on the composite too");
   assert.equal(W.fillUnseen(hidden, { ...run(seen), maybe: "near" }).maybe, "near");
   // where the 降雨雷達 sees, its fresher images stay: rain over you now, that an older composite hasn't got, and dry
   // steps where the composite still has rain

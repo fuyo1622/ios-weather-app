@@ -812,11 +812,14 @@ function rainRadarGrid(px, colors, size, block) {
 // minutes between frame i and i + 1; the newest is ageMin minutes old): find how the rain moved between frames,
 // then follow it forward (Lagrangian persistence). Returns rain rates (mm/h) for 0, 5, … 60 minutes from now, the
 // motion found (cells per minute), and maybe: no rain on the path, but rain within 2 cells of it ("near"), or echoes
-// up to 5 dBZ under rain on it ("weak"), so rain may still come. Cells are 1.1–1.3 km. Echoes from RAIN dBZ on count
+// up to 10 dBZ under rain on it ("weak"), so rain may still come. Cells are 1.1–1.3 km. Echoes from RAIN dBZ on count
 // as rain: for CWA's radars 15 (0.3 mm/h, drizzle), where their colours turn green; for RainViewer 20 (0.6 mm/h).
 // Backtested on 24 hours of CWA's composite (2026-12-11/12, 16,851 forecasts for 123 townships; tools/
 // nowcast-backtest.mjs --app): rain came within the hour after 63 % of the "rain" answers, 19 % of the "maybe"s and
 // 1.5 % of the "no rain"s (3.0 % with no "maybe"). Following 30, 40 or 60 minutes of motion caught no more rain.
+// There, rain is the radar turning green, and "weak" began at 10 dBZ. Against 1,340 rain gauges on a rainy evening
+// (2026-12-29, 18:40–19:40), light blue on the path (5–9 dBZ) brought rain at 15 of 36, dark blue at 11 of 42, so
+// both are "weak"; after "no rain" 62 of 534 gauges still got wet, with next to nothing on the radar.
 // blind: the newest grid's cells the radar can't see. A step whose 3 × 3 cells are mostly blind is unseen, not dry;
 // with no rain to show a direction, the worst of 8 directions at 30 km/h counts, and every step is unseen. From 3
 // steps (15 minutes) on, unseen is true, and an answer that would be "no rain" is maybe "unseen" (see fillUnseen).
@@ -872,7 +875,7 @@ function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20, blind = n
   if (!steps.some((x) => x.mmh > 0)) {
     for (const x of steps) {
       const back = x.min + ageMin, px = c - v.dx * back, py = c - v.dy * back;
-      if (x.dbz >= RAIN - 5) weak = true; // weak echoes on the path (drizzle, as in the northeast monsoon)
+      if (x.dbz >= RAIN - 10) weak = true; // weak echoes on the path (blue, from 5 dBZ, on CWA's radars): drizzle
       let cells = 0; // rain beside it: two cells of it or more (one is a speck)
       for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) if (at(last, px + ox, py + oy) >= RAIN) cells++;
       if (cells >= 2) near = true;
@@ -889,7 +892,7 @@ function nowcastFrom(frames, size, ageMin, gaps = [10, 10], RAIN = 20, blind = n
 function fillUnseen(nc, composite) {
   const steps = nc.steps.map((s, i) => (s.unseen && composite.steps[i].dbz > s.dbz ? composite.steps[i] : s));
   const wet = steps.some((s) => s.mmh > 0), near = nc.maybe === "near" || composite.maybe === "near";
-  return { ...nc, steps, unseen: false, maybe: wet ? false : near ? "near" : steps.some((s) => s.dbz >= 10) ? "weak" : false };
+  return { ...nc, steps, unseen: false, maybe: wet ? false : near ? "near" : steps.some((s) => s.dbz >= 5) ? "weak" : false };
 }
 
 // What the hourly card says once the radar has been read, so it never contradicts the next-hour card: the radar's

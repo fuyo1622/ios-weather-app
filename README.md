@@ -131,13 +131,17 @@ Scriptable always shows its own bar (with Close) above a page it presents; its A
   The card gives one of three answers:
   - **Rain** on the way, now or later ("Light rain starting in about 20 min").
   - **Maybe**: no rain on the path, but rain passing within about 2.5 km of it ("Rain nearby: it may reach you
-    within the hour"), or weak echoes on it, 10–14 dBZ ("Drizzle possible within the hour").
+    within the hour"), or weak echoes on it, 5–14 dBZ, the blues ("Drizzle possible within the hour").
   - **No rain** ("No rain in the next hour").
   These were backtested on 24 hours of the composite (2026-12-11/12, 16,851 forecasts for 123 townships,
   `tools/nowcast-backtest.mjs --app`). Rain came within the hour after 63% of the rain answers, 19% of the maybes and
   1.5% of the no-rain answers (without the maybe, "no rain" was wrong 3.0% of the time). Following 30, 40 or 60
-  minutes of motion instead of 20 caught no more rain. Rain that forms where there was none, or drizzle too weak or
-  too low for the radar, can't be foreseen this way.
+  minutes of motion instead of 20 caught no more rain. In that test rain means the radar turning green, and drizzle
+  began at 10 dBZ. Against 1,340 rain gauges on a rainy evening (2026-12-29, the hour to 19:40), gauges measured rain
+  after 56% of the rain answers, 28% of "rain nearby", 33% of "drizzle possible" and 12% of the no-rain answers, there
+  with next to nothing on the radar. Light blue (5–9 dBZ) brought rain at 15 of 36 gauges and dark blue at 11 of 42, so
+  both are "drizzle possible". Rain that forms where there was none, or drizzle too weak or too low for the radar, can't
+  be foreseen this way.
   If a radar's colours ever change, the card says the radar is unavailable rather than guess. The website
   doesn't let other pages read its images' pixels, so the full view is loaded with CWA's website as its base URL
   (it sends no referrer to anyone).
