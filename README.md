@@ -137,10 +137,11 @@ Scriptable always shows its own bar (with Close) above a page it presents; its A
   `tools/nowcast-backtest.mjs --app`). Rain came within the hour after 63% of the rain answers, 19% of the maybes and
   1.5% of the no-rain answers (without the maybe, "no rain" was wrong 3.0% of the time). Following 30, 40 or 60
   minutes of motion instead of 20 caught no more rain. In that test rain means the radar turning green, and drizzle
-  began at 10 dBZ. Against 1,340 rain gauges on a rainy evening (2026-12-29, the hour to 19:40), gauges measured rain
-  after 56% of the rain answers, 28% of "rain nearby", 33% of "drizzle possible" and 12% of the no-rain answers, there
-  with next to nothing on the radar. Light blue (5–9 dBZ) brought rain at 15 of 36 gauges and dark blue at 11 of 42, so
-  both are "drizzle possible". Rain that forms where there was none, or drizzle too weak or too low for the radar, can't
+  began at 10 dBZ. Against 1,340 rain gauges on a rainy evening (2026-12-29, two forecasts), gauges measured rain after
+  56–58% of the rain answers, 28% of "rain nearby", 20–33% of "drizzle possible" and 12–14% of the no-rain answers,
+  there with next to nothing on the radar. Over that whole day, gauges with light blue (5–9 dBZ) as the strongest echo
+  over them got rain 24% of the time (51 of 211), with dark blue 18% (77 of 428) and with less 10% (92 of 944), so both
+  blues are "drizzle possible". Rain that forms where there was none, or drizzle too weak or too low for the radar, can't
   be foreseen this way.
   If a radar's colours ever change, the card says the radar is unavailable rather than guess. The website
   doesn't let other pages read its images' pixels, so the full view is loaded with CWA's website as its base URL
